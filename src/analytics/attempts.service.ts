@@ -12,7 +12,14 @@ import { Question, QuestionDocument } from '../admin/schemas/question.schema';
 import { RecordWorkbookAttemptDto } from '../auth/dto/record-workbook-attempt.dto';
 import { gradePublishedAnswers } from '../quiz/grade-questions';
 import { parseStoredAnswer, serializeStoredAnswer } from '../quiz/answers';
+import { kstDateString } from '../kst';
 import { ReviewService } from '../review/review.service';
+import {
+  buildStudyCalendar,
+  kstMonthBounds,
+  nextKstDate,
+  parseStudyMonth,
+} from './study-calendar';
 import { bucketQuestionAttemptsBySubmission } from './bucket-attempts';
 import { QuestionAttempt } from './entities/question-attempt.entity';
 import { WorkbookAttempt } from './entities/workbook-attempt.entity';
@@ -362,6 +369,40 @@ export class AttemptsService {
         wrongCount: wrong,
         wrongRate,
       };
+    });
+  }
+
+  async getStudyCalendar(userId: number, monthRaw?: string, now = new Date()) {
+    const month = parseStudyMonth(monthRaw, now);
+    const bounds = kstMonthBounds(month);
+    const today = kstDateString(now);
+    const tomorrow = nextKstDate(today);
+    const counts = await this.questionAttemptRepository
+      .createQueryBuilder('qa')
+      .select("DATE_FORMAT(qa.createdAt, '%Y-%m-%d')", 'day')
+      .addSelect('COUNT(*)', 'count')
+      .where('qa.userId = :userId', { userId })
+      .andWhere('qa.createdAt >= :start AND qa.createdAt < :end', bounds)
+      .groupBy("DATE_FORMAT(qa.createdAt, '%Y-%m-%d')")
+      .orderBy("DATE_FORMAT(qa.createdAt, '%Y-%m-%d')", 'ASC')
+      .getRawMany<{ day: string; count: string }>();
+    const active = await this.questionAttemptRepository
+      .createQueryBuilder('qa')
+      .select("DATE_FORMAT(qa.createdAt, '%Y-%m-%d')", 'day')
+      .where('qa.userId = :userId', { userId })
+      .andWhere('qa.createdAt < :tomorrow', {
+        tomorrow: `${tomorrow} 00:00:00`,
+      })
+      .distinct(true)
+      .getRawMany<{ day: string }>();
+    return buildStudyCalendar({
+      month,
+      now,
+      dayCounts: counts.map((row) => ({
+        date: row.day,
+        count: Number(row.count),
+      })),
+      activeDates: active.map((row) => row.day),
     });
   }
 }

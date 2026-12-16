@@ -17,8 +17,9 @@ export class User {
   @Column({ length: 100 })
   name: string;
 
-  @Column({ select: false })
-  password: string;
+  /** 소셜 전용 계정은 null. 이메일 로그인에서는 비교하지 않는다. */
+  @Column({ type: 'varchar', length: 255, nullable: true, select: false })
+  password: string | null;
 
   @Column({
     type: 'enum',
