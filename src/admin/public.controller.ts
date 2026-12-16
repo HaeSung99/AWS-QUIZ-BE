@@ -1,9 +1,19 @@
-import { Body, Controller, Get, Param, Post, Query, Req } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Param,
+  Post,
+  Query,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
 import type { Request } from 'express';
 import { StatsService } from '../analytics/stats.service';
 import { TrackVisitDto } from '../analytics/dto/track-visit.dto';
-import { GradeQuizDto } from '../quiz/answer.dto';
+import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { AdminService } from './admin.service';
+import { toPublicAccuracy, toPublicWorkbook } from './public-catalog';
 
 @Controller('public')
 export class PublicController {
@@ -26,15 +36,24 @@ export class PublicController {
   }
 
   @Get('workbooks')
-  getWorkbooks() {
-    return this.adminService.getPublicQuestions();
+  async getWorkbooks() {
+    const rows = await this.adminService.getPublicQuestions();
+    return rows.map((row) => toPublicWorkbook(row));
   }
 
   @Get('workbooks/accuracy')
-  getWorkbookAccuracy() {
-    return this.statsService.getWorkbookAccuracy();
+  async getWorkbookAccuracy() {
+    const rows = await this.statsService.getWorkbookAccuracy();
+    return rows.map((row) => toPublicAccuracy(row));
   }
 
+  /** 게시된 문제집의 유형 이름만. 문항 본문은 포함하지 않는다. */
+  @Get('question-categories')
+  getQuestionCategories() {
+    return this.adminService.getPublicQuestionCategories();
+  }
+
+  @UseGuards(JwtAuthGuard)
   @Get('questions/by-category')
   getQuestionItemsByCategory(
     @Query('category') category = '',
@@ -43,14 +62,9 @@ export class PublicController {
     return this.adminService.getPublicQuestionItemsByCategory(category, limit);
   }
 
+  @UseGuards(JwtAuthGuard)
   @Get('workbooks/:workbookId/items')
   getWorkbookItems(@Param('workbookId') workbookId: string) {
     return this.adminService.getPublicQuestionItems(workbookId);
-  }
-
-  /** 저장하지 않는 채점. questionId는 문항 Mongo _id. */
-  @Post('quiz/grade')
-  gradeQuiz(@Body() dto: GradeQuizDto) {
-    return this.adminService.gradeQuiz(dto.answers);
   }
 }

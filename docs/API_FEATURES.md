@@ -1,8 +1,44 @@
 # API 변경과 새 기능
 
-프론트가 그대로 붙일 수 있게 이번 백엔드 변경을 모았습니다. 공통 접두사는 없고, 인증은 `Authorization: Bearer <accessToken>` 입니다. 검증 실패는 `400`이고 `message`는 문자열 또는 문자열 배열입니다. 인증이 없으면 `401`입니다.
+프론트가 그대로 붙일 수 있게 이번 백엔드 변경을 모았습니다. 공통 접두사는 없고, 인증은 `Authorization: Bearer <accessToken>` 입니다. 검증 실패는 `400`이고 `message`는 문자열 또는 문자열 배열입니다. 인증이 없으면 `401`이며 본문은 `{ "message": "Unauthorized", "statusCode": 401 }` 입니다.
 
-문항을 내려주는 응답(공개 문제집, 유형별, 추천, 오늘의 문제, 모의고사 진행, 오늘 복습)에는 `answer`와 `explanation`이 없습니다. 채점은 서버만 합니다.
+문항을 내려주는 응답(문제집 문항, 유형별 문항, 추천, 오늘의 문제, 모의고사 진행, 오늘 복습)에는 `answer`와 `explanation`이 없습니다. 채점은 서버만 합니다. 문항 본문과 채점은 로그인해야 받을 수 있습니다.
+
+## 문제 풀이는 로그인 필수
+
+없어진 API: `POST /public/quiz/grade`. 비로그인 채점은 없습니다.
+
+인증이 필요해진 경로(경로는 같고, 토큰이 없으면 `401`):
+
+| 메서드 | 경로 | 내용 |
+| --- | --- | --- |
+| GET | `/public/workbooks/:workbookId/items` | 문제집 문항. 본문, 보기, `answerCount`. 정답·해설 없음 |
+| GET | `/public/questions/by-category?category=&limit=` | 유형별 문항. 위와 같은 모양 |
+
+채점은 모두 로그인한 `POST /auth/me/workbook-attempts` 입니다. 유형별 퀴즈도 이 API로 옮겼습니다. 문제집 id가 없으면 `workbookId`를 빼고 `mode`에 `category`를 넣습니다. 추천은 `recommended`, 오늘의 문제는 `daily`, 복습은 `review`입니다. 서버가 채점하고 일반 사용자 제출은 저장합니다. 관리자 제출은 기존처럼 `statsExcluded: true`, `submissionId: null`이라 통계와 복습 일정에 넣지 않습니다. `mode`가 `exam`이면 문제집 최초 정답률에는 넣지 않습니다. 모의고사 제출은 계속 `POST /auth/me/exams/:examId/submit`입니다.
+
+```json
+{
+  "mode": "category",
+  "answers": [
+    { "questionId": "665f0c2e4f0357637f122dcd", "selected": "파랑" }
+  ]
+}
+```
+
+계속 공개(토큰 없음):
+
+| 메서드 | 경로 | 내용 |
+| --- | --- | --- |
+| GET | `/public/workbooks` | 제목, 자격증, 문항 수, 설명, 시각. 문항 본문 없음 |
+| GET | `/public/workbooks/accuracy` | 문제집 id, 제목, 정답률, 응시 수 |
+| GET | `/public/question-categories` | 게시된 문제집의 유형 이름 배열. 문항 본문 없음 |
+| GET | `/public/notices` | 공지 |
+| POST | `/public/track-visit` | 방문 기록 |
+
+합격 인증은 백엔드 API가 없고 프론트 화면 데이터입니다. 추천·오늘의 문제·모의고사·복습 문항과 그 채점은 원래부터 로그인 경로입니다.
+
+프론트가 바꿀 점: 문제집 문항과 유형별 문항 요청에 액세스 토큰을 붙입니다. `POST /public/quiz/grade` 호출을 지우고, 로그인하지 않은 풀이 화면은 로그인으로 보냅니다. 로그인한 유형별 제출은 `mode: "category"`로 `POST /auth/me/workbook-attempts`를 호출합니다.
 
 ## 기존 API에서 바뀐 점
 
@@ -83,7 +119,7 @@
 
 ### 채점 `selected`와 `correctAnswer`
 
-`POST /public/quiz/grade` (비로그인), `POST /auth/me/workbook-attempts` (로그인)의 `answers[].selected`는 문자열 또는 문자열 배열입니다.
+`POST /auth/me/workbook-attempts` (로그인)의 `answers[].selected`는 문자열 또는 문자열 배열입니다. `POST /public/quiz/grade`는 없습니다.
 
 ```json
 {
@@ -115,7 +151,7 @@
 }
 ```
 
-비로그인 채점에는 `submissionId`가 없습니다. 관리자 로그인 제출은 `submissionId: null`, `statsExcluded: true`이고 통계·복습 일정에 넣지 않습니다.
+관리자 로그인 제출은 `submissionId: null`, `statsExcluded: true`이고 통계·복습 일정에 넣지 않습니다.
 
 `mode`가 `exam`이면 문제집 "최초 제출 정답률"(`workbook_attempts`)에는 넣지 않습니다. 모의고사는 아래 전용 API를 쓰면 됩니다.
 
@@ -364,6 +400,6 @@ SAA-C03 기본은 65문항, 130분입니다. 다른 자격증 기본값은 서�
 
 - `synchronize: true`가 그대로이므로 앱이 운영 DB에 처음 붙을 때 테이블·열이 생깁니다. 새 테이블: `exam_sessions`, `review_schedules`, `question_reports`. 새 열: `question_attempts.mode`(NULL 허용), `user_weakness_comments.regenerationCount`(기본 0). 기존 행은 NULL 또는 기본값으로 남습니다. Mongo `question_items.answer`는 문자열과 배열을 같이 읽습니다. 원소 하나짜리는 계속 문자열로 저장합니다.
 - `scripts/backfill-review-schedules.sql`과 기존 `scripts/backfill-submission-id.sql`은 수동입니다. 배포 워크플로가 실행하지 않습니다. 복습 일정을 과거 오답으로 채우고 싶을 때만 운영에서 직접 실행하세요.
-- 프론트와 같이 배포해야 합니다. 비밀번호 최소 길이가 8자가 되고, 채점 응답의 `correctAnswer`가 배열이 되며, 문항 응답에 `answerCount`가 생기고, 관리자 저장 응답에 `embeddingPending`이 생기고, 코드 발송 문구가 바뀝니다. 프론트가 문자열 정답만 그리면 채점 결과 화면이 깨집니다.
+- 프론트와 같이 배포해야 합니다. 비밀번호 최소 길이가 8자가 되고, 채점 응답의 `correctAnswer`가 배열이 되며, 문항 응답에 `answerCount`가 생기고, 관리자 저장 응답에 `embeddingPending`이 생기고, 코드 발송 문구가 바뀝니다. 문항 조회와 채점은 로그인이 필요하고 `POST /public/quiz/grade`는 없습니다. 프론트가 비로그인 채점이나 토큰 없는 문항 조회를 그대로 두면 풀이 화면이 401이 됩니다.
 - `main` 푸시가 운영 배포입니다. 이 변경은 `dev`에만 올라가 있으며, 운영 반영은 `main`으로 합칠 때 프론트 변경과 맞춰야 합니다.
 - 임베딩 재색인(`POST /admin/embeddings/reindex`)은 자동 주기가 아닙니다. 공개 문항이 많은데 키가 있을 때 호출하면 OpenAI 사용량이 늘어납니다.
