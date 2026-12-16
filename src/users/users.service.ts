@@ -89,8 +89,7 @@ export class UsersService {
     const user = await this.findById(userId);
     if (!user) return null;
 
-    user.targetCertificationType =
-      targetCertificationType?.trim() || null;
+    user.targetCertificationType = targetCertificationType?.trim() || null;
     return this.usersRepository.save(user);
   }
 

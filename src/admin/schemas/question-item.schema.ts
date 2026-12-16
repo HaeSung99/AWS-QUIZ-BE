@@ -29,6 +29,10 @@ export class QuestionItem {
   @Prop({ trim: true })
   hint?: string;
 
+  /** 채점 후에만 내려 주는 해설. 공개 문항 응답에는 넣지 않는다. */
+  @Prop({ trim: true })
+  explanation?: string;
+
   @Prop({ required: true, trim: true })
   difficulty: string;
 

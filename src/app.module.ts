@@ -5,25 +5,23 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { AuthModule } from './auth/auth.module';
 import { AdminModule } from './admin/admin.module';
 import { AnalyticsModule } from './analytics/analytics.module';
+import { env } from './env';
 
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
-    // MySQL 연결
     TypeOrmModule.forRoot({
       type: 'mysql',
-      host: process.env.DB_HOST,
-      port: Number(process.env.DB_PORT),
-      username: process.env.DB_USERNAME,
-      password: process.env.DB_PASSWORD,
-      database: process.env.DB_DATABASE,
-      // DB 시간대 설정
+      host: env.db.host,
+      port: env.db.port,
+      username: env.db.username,
+      password: env.db.password,
+      database: env.db.database,
       timezone: '+09:00',
       autoLoadEntities: true,
-      synchronize: true, // 개발 환경에서만 true, 프로덕션 환경에서는 false
+      synchronize: env.typeormSynchronize,
     }),
-    // MongoDB 연결
-    MongooseModule.forRoot(process.env.MONGODB_URI ?? ''),
+    MongooseModule.forRoot(env.mongodbUri),
     AuthModule,
     AdminModule,
     AnalyticsModule,

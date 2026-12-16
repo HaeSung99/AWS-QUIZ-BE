@@ -8,8 +8,8 @@ import {
   Post,
   UseGuards,
 } from '@nestjs/common';
+import { StatsService } from '../analytics/stats.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
-import { AnalyticsService } from '../analytics/analytics.service';
 import { Roles } from '../common/roles.decorator';
 import { RolesGuard } from '../common/roles.guard';
 import { AdminService } from './admin.service';
@@ -27,13 +27,13 @@ import { UpdateQuestionDto } from './dto/update-question.dto';
 export class AdminController {
   constructor(
     private readonly adminService: AdminService,
-    private readonly analyticsService: AnalyticsService,
+    private readonly statsService: StatsService,
   ) {}
 
   // 관리자 대시보드 통계: 가입자, 방문자, 문제집 정답률 통계를 반환한다.
   @Get('stats/overview')
   getStatsOverview() {
-    return this.analyticsService.getAdminOverview();
+    return this.statsService.getAdminOverview();
   }
 
   // 문항 카테고리 목록: 현재 저장된 문항에서 실제 사용 중인 카테고리를 가져온다.

@@ -15,16 +15,6 @@ export class QuestionCategoryOptionDto {
   @IsNotEmpty()
   @MaxLength(100)
   value: string;
-
-  @IsString()
-  @IsOptional()
-  @MaxLength(300)
-  description?: string;
-
-  @IsArray()
-  @IsString({ each: true })
-  @IsOptional()
-  keywords?: string[];
 }
 
 // 작성 중인 문항을 기존 임베딩과 비교해 카테고리 추천을 요청할 때 검증하는 DTO입니다.
