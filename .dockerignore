@@ -1,0 +1,20 @@
+# 이미지 빌드에 필요 없는 파일.
+# 여기 있는 파일이 바뀌어도 COPY 레이어 캐시가 깨지지 않고, 호스트 node_modules 가 이미지를 덮어쓰지도 않는다.
+
+node_modules
+dist
+coverage
+.git
+.github
+.env
+.env.*
+*.md
+*.log
+Dockerfile
+.dockerignore
+docker-compose*.yml
+nginx
+certbot
+.idea
+.vscode
+.DS_Store
