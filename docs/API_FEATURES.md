@@ -40,6 +40,90 @@
 
 프론트가 바꿀 점: 문제집 문항과 유형별 문항 요청에 액세스 토큰을 붙입니다. `POST /public/quiz/grade` 호출을 지우고, 로그인하지 않은 풀이 화면은 로그인으로 보냅니다. 로그인한 유형별 제출은 `mode: "category"`로 `POST /auth/me/workbook-attempts`를 호출합니다.
 
+## 소셜 로그인 (Google, Kakao)
+
+액세스 토큰은 리다이렉트 URL에 넣지 않습니다. 콜백은 60초짜리 1회용 `code`만 넘기고, 프론트가 그 코드로 로그인 응답을 받습니다.
+
+`GET /auth/oauth/providers` (공개)
+
+```json
+{ "google": true, "kakao": false }
+```
+
+값이 true인 제공자만 버튼에 연결합니다. 필요한 환경 변수가 없으면 false입니다.
+
+`GET /auth/oauth/:provider/start?returnTo=/mypage` (공개, `provider`는 `google` 또는 `kakao`)
+
+`returnTo`는 `/`로 시작하는 상대 경로만 허용합니다. `//`로 시작하면 `/`로 바꿉니다. 제공자 설정이 없으면 `503`이고 문구는 `"Google 로그인이 설정되어 있지 않습니다."` 또는 `"카카오 로그인이 설정되어 있지 않습니다."`입니다. 설정이 있으면 `302`로 제공자 동의 화면에 보냅니다. Google scope는 `openid email profile`입니다.
+
+`GET /auth/oauth/:provider/callback`은 제공자가 호출합니다. 성공하면 `302`로 아래 주소에 보냅니다.
+
+`${FRONTEND_URL}/auth/oauth/callback?code=<exchangeCode>&returnTo=<encoded>`
+
+실패하면 같은 경로에 `error`가 붙습니다. `error` 값: `provider_denied`, `missing_code`, `invalid_state`, `not_configured`, `provider_failed`, `unknown_provider`.
+
+`POST /auth/oauth/exchange` (공개)
+
+```json
+{ "code": "64자 hex" }
+```
+
+성공 `201`은 `POST /auth/login`과 같은 모양입니다.
+
+```json
+{
+  "accessToken": "<jwt>",
+  "refreshToken": "<id.uuid>",
+  "user": {
+    "id": 5,
+    "email": "learner@quiz.local",
+    "name": "학습자",
+    "role": "user",
+    "targetCertificationType": null,
+    "solvedWorkbookIds": [],
+    "hasPassword": true,
+    "oauthProviders": ["google", "kakao"]
+  }
+}
+```
+
+코드가 없거나, 만료(60초)됐거나, 이미 썼으면 `401` `"인증 코드가 올바르지 않거나 만료되었습니다."`
+
+계정 연결 순서:
+
+1. 같은 `(provider, providerUserId)`가 있으면 그 사용자로 로그인합니다.
+2. 제공자가 검증된 이메일을 줬고(Google은 `email_verified === true`, Kakao는 `is_email_valid`와 `is_email_verified`가 모두 true) 그 이메일의 사용자가 있으면 그 계정에 연결합니다.
+3. 아니면 비밀번호 없는 학습자 계정을 만듭니다. 검증된 이메일이 있으면 그 이메일을 저장합니다. Kakao가 이메일을 안 주거나 검증하지 않았으면 기존 계정과 합치지 않고 `kakao_<id>@oauth.local` 같은 내부 주소를 저장합니다.
+
+`GET /auth/me` 사용자 객체에도 `hasPassword`와 `oauthProviders`가 있습니다. 로그인·가입·토큰 갱신 응답도 같습니다.
+
+비밀번호가 없는 계정으로 `POST /auth/login`을 하면 `401` `"이메일 또는 비밀번호가 올바르지 않습니다."`입니다. `PATCH /auth/me/password`는 `400` `"비밀번호가 설정되어 있지 않습니다. 등록된 이메일이 있으면 비밀번호 재설정을 이용해 주세요."`입니다. `@oauth.local`로 비밀번호 재설정 코드를 요청하면 메일을 보내지 않고, 다른 주소와 같은 접수 문구만 돌려줍니다.
+
+교환 코드는 서버 프로세스 메모리에만 있습니다. 인스턴스가 둘 이상이면 콜백을 받은 프로세스에서만 교환됩니다.
+
+## 학습 달력
+
+`GET /auth/me/study-calendar?month=2026-12` (로그인). 토큰이 없으면 `401`.
+
+`month`를 빼면 오늘(KST, UTC+9)이 속한 달입니다. `YYYY-MM`이 아니거나 월이 01–12가 아니면 `400` `"month는 YYYY-MM 형식이어야 합니다."`
+
+그 사용자가 그달에 남긴 `question_attempts`를 KST 날짜별로 셉니다. 문제집, 유형, 추천, 오늘의 문제, 복습, 모의고사, `mode`가 비어 있는 예전 행을 모두 포함합니다.
+
+```json
+{
+  "month": "2026-12",
+  "days": [
+    { "date": "2026-12-01", "count": 12 },
+    { "date": "2026-12-16", "count": 5 }
+  ],
+  "totalCount": 17,
+  "activeDays": 2,
+  "currentStreak": 2
+}
+```
+
+`days`는 날짜 오름차순이고, 푼 문제가 1개 이상인 날만 있습니다. `totalCount`는 그달 문항 수 합, `activeDays`는 그 날 수입니다. `currentStreak`는 오늘(KST)까지 이어진 연속 학습일입니다. 오늘 기록이 없고 어제 기록이 있으면 어제에서 끝나는 연속일입니다. 오늘과 어제 모두 없으면 0입니다. 요청한 달이 이번 달이 아니어도 연속일은 오늘 기준으로 계산합니다. UTC 16:00은 KST로 다음 날입니다.
+
 ## 기존 API에서 바뀐 점
 
 | 항목 | 이전 | 지금 |
@@ -398,8 +482,9 @@ SAA-C03 기본은 65문항, 130분입니다. 다른 자격증 기본값은 서�
 
 ## 운영 배포 시 주의
 
-- `synchronize: true`가 그대로이므로 앱이 운영 DB에 처음 붙을 때 테이블·열이 생깁니다. 새 테이블: `exam_sessions`, `review_schedules`, `question_reports`. 새 열: `question_attempts.mode`(NULL 허용), `user_weakness_comments.regenerationCount`(기본 0). 기존 행은 NULL 또는 기본값으로 남습니다. Mongo `question_items.answer`는 문자열과 배열을 같이 읽습니다. 원소 하나짜리는 계속 문자열로 저장합니다.
+- `synchronize: true`가 그대로이므로 앱이 운영 DB에 처음 붙을 때 테이블·열이 생깁니다. 새 테이블: `exam_sessions`, `review_schedules`, `question_reports`, `user_oauth_accounts`(`users.id` CASCADE). 새 열: `question_attempts.mode`(NULL 허용), `user_weakness_comments.regenerationCount`(기본 0). `users.password`는 NULL을 허용합니다. 기존 비밀번호 행은 그대로입니다. Mongo `question_items.answer`는 문자열과 배열을 같이 읽습니다. 원소 하나짜리는 계속 문자열로 저장합니다.
 - `scripts/backfill-review-schedules.sql`과 기존 `scripts/backfill-submission-id.sql`은 수동입니다. 배포 워크플로가 실행하지 않습니다. 복습 일정을 과거 오답으로 채우고 싶을 때만 운영에서 직접 실행하세요.
 - 프론트와 같이 배포해야 합니다. 비밀번호 최소 길이가 8자가 되고, 채점 응답의 `correctAnswer`가 배열이 되며, 문항 응답에 `answerCount`가 생기고, 관리자 저장 응답에 `embeddingPending`이 생기고, 코드 발송 문구가 바뀝니다. 문항 조회와 채점은 로그인이 필요하고 `POST /public/quiz/grade`는 없습니다. 프론트가 비로그인 채점이나 토큰 없는 문항 조회를 그대로 두면 풀이 화면이 401이 됩니다.
 - `main` 푸시가 운영 배포입니다. 이 변경은 `dev`에만 올라가 있으며, 운영 반영은 `main`으로 합칠 때 프론트 변경과 맞춰야 합니다.
 - 임베딩 재색인(`POST /admin/embeddings/reindex`)은 자동 주기가 아닙니다. 공개 문항이 많은데 키가 있을 때 호출하면 OpenAI 사용량이 늘어납니다.
+- 소셜 로그인에 필요한 환경 변수: `FRONTEND_URL`(개발 기본값 `http://localhost:3000`), `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`, `KAKAO_CLIENT_ID`, `KAKAO_CLIENT_SECRET`(선택), `KAKAO_REDIRECT_URI`. 비어 있으면 그 제공자만 꺼지고 앱은 기동합니다. 리다이렉트 URI는 제공자 콘솔과 같아야 하며, 예시는 `http://localhost:3001/auth/oauth/google/callback`와 `http://localhost:3001/auth/oauth/kakao/callback`입니다. 교환 코드는 메모리에만 있으므로 인스턴스를 늘리기 전에 저장소를 공유하는 방식이 필요합니다. 프론트는 `/auth/oauth/callback`에서 `code`를 `POST /auth/oauth/exchange`로 바꿔야 합니다.

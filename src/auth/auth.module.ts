@@ -11,6 +11,10 @@ import { EmailCodeSendLog } from './email-code-send-log.entity';
 import { EmailVerification } from './email-verification.entity';
 import { JwtStrategy } from './jwt.strategy';
 import { LoginAttempt } from './login-attempt.entity';
+import { OAuthController } from './oauth/oauth.controller';
+import { OAuthExchangeStore } from './oauth/oauth-exchange-store';
+import { OAuthService } from './oauth/oauth.service';
+import { UserOAuthAccount } from './oauth/user-oauth-account.entity';
 
 @Module({
   imports: [
@@ -21,6 +25,7 @@ import { LoginAttempt } from './login-attempt.entity';
       EmailVerification,
       EmailCodeSendLog,
       LoginAttempt,
+      UserOAuthAccount,
     ]),
     JwtModule.register({
       secret: env.jwtSecret,
@@ -29,7 +34,7 @@ import { LoginAttempt } from './login-attempt.entity';
       },
     }),
   ],
-  controllers: [AuthController],
-  providers: [AuthService, JwtStrategy],
+  controllers: [AuthController, OAuthController],
+  providers: [AuthService, JwtStrategy, OAuthService, OAuthExchangeStore],
 })
 export class AuthModule {}

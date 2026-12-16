@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   HttpException,
   HttpStatus,
   Injectable,
@@ -14,6 +15,11 @@ import { EMAIL_SEND_LIMIT_SQL } from './email-limit';
 import { env } from '../env';
 import { UsersService } from '../users/users.service';
 import { exposeDevCode } from './dev-code';
+import { isInternalOAuthEmail } from './oauth/oauth-email';
+import {
+  OAuthProvider,
+  UserOAuthAccount,
+} from './oauth/user-oauth-account.entity';
 import { EmailCodeSendLog } from './email-code-send-log.entity';
 import { EmailVerification } from './email-verification.entity';
 import { ChangePasswordDto } from './dto/change-password.dto';
@@ -52,6 +58,8 @@ type PublicUser = {
   role: 'user' | 'admin';
   targetCertificationType: string | null;
   solvedWorkbookIds: string[];
+  hasPassword: boolean;
+  oauthProviders: OAuthProvider[];
 };
 
 @Injectable()
@@ -65,6 +73,8 @@ export class AuthService {
     private readonly emailCodeSendLogRepository: Repository<EmailCodeSendLog>,
     @InjectRepository(LoginAttempt)
     private readonly loginAttemptRepository: Repository<LoginAttempt>,
+    @InjectRepository(UserOAuthAccount)
+    private readonly oauthAccounts: Repository<UserOAuthAccount>,
   ) {}
 
   private normalizeEmail(email: string) {
@@ -78,7 +88,7 @@ export class AuthService {
     role: 'user' | 'admin';
     targetCertificationType?: string | null;
     solvedWorkbookIds?: string[] | null;
-  }): PublicUser {
+  }): Omit<PublicUser, 'hasPassword' | 'oauthProviders'> {
     return {
       id: user.id,
       email: user.email,
@@ -219,9 +229,13 @@ export class AuthService {
 
     const email = this.normalizeEmail(input.emailRaw);
     const existingUser = await this.usersService.findByEmail(email);
-    const shouldSend = input.sendWhenUserExists
-      ? Boolean(existingUser)
-      : !existingUser;
+    const shouldSend =
+      input.purpose === PASSWORD_RESET_EMAIL_PURPOSE &&
+      isInternalOAuthEmail(email)
+        ? false
+        : input.sendWhenUserExists
+          ? Boolean(existingUser)
+          : !existingUser;
 
     const existingVerification = await this.emailVerificationRepository.findOne(
       { where: { email, purpose: input.purpose } },
@@ -363,7 +377,7 @@ export class AuthService {
       email,
       purpose: SIGNUP_EMAIL_PURPOSE,
     });
-    return this.issueAuthTokens(this.toPublicUser(user));
+    return this.issueLoginForUser(user);
   }
 
   private async assertLoginAllowed(ip: string) {
@@ -394,9 +408,9 @@ export class AuthService {
 
     const email = this.normalizeEmail(loginDto.email);
     const user = await this.usersService.findByEmail(email);
-    const passwordMatched = await compare(
+    const passwordMatched = await this.passwordMatches(
       loginDto.password,
-      user?.password ?? DUMMY_PASSWORD_HASH,
+      user?.password,
     );
     if (!user || !passwordMatched) {
       await this.recordLoginFailure(ip, email);
@@ -404,15 +418,27 @@ export class AuthService {
     }
 
     await this.loginAttemptRepository.delete({ ip });
-    return this.issueAuthTokens(this.toPublicUser(user));
+    return this.issueLoginForUser(user);
+  }
+
+  /** 비밀번호가 없는 소셜 계정도 bcrypt를 한 번 돌려 500과 시간 차이를 막는다. */
+  private async passwordMatches(
+    plain: string,
+    passwordHash: string | null | undefined,
+  ): Promise<boolean> {
+    if (!passwordHash) {
+      await compare(plain, DUMMY_PASSWORD_HASH);
+      return false;
+    }
+    return compare(plain, passwordHash);
   }
 
   async getProfile(userId: number) {
-    const user = await this.usersService.findById(userId);
+    const user = await this.usersService.findByIdWithPassword(userId);
     if (!user) {
       throw new UnauthorizedException('사용자 정보를 찾을 수 없습니다.');
     }
-    return { user: this.toPublicUser(user) };
+    return { user: await this.withAccountFlags(user) };
   }
 
   async markWorkbookSolved(userId: number, workbookId: string) {
@@ -434,13 +460,18 @@ export class AuthService {
     if (!user) {
       throw new UnauthorizedException('사용자 정보를 찾을 수 없습니다.');
     }
-    return { user: this.toPublicUser(user) };
+    return { user: await this.withAccountFlags(user) };
   }
 
   async changePassword(userId: number, dto: ChangePasswordDto) {
     const user = await this.usersService.findByIdWithPassword(userId);
     if (!user) {
       throw new UnauthorizedException('사용자 정보를 찾을 수 없습니다.');
+    }
+    if (!user.password) {
+      throw new BadRequestException(
+        '비밀번호가 설정되어 있지 않습니다. 등록된 이메일이 있으면 비밀번호 재설정을 이용해 주세요.',
+      );
     }
     const matched = await compare(dto.currentPassword, user.password);
     if (!matched) {
@@ -457,6 +488,7 @@ export class AuthService {
     const user = await this.usersService.findByEmail(email);
     if (
       !user ||
+      isInternalOAuthEmail(email) ||
       !(await this.isEmailVerified(email, PASSWORD_RESET_EMAIL_PURPOSE))
     ) {
       throw new UnauthorizedException(ACCOUNT_FLOW_REJECTED_MESSAGE);
@@ -470,6 +502,42 @@ export class AuthService {
       purpose: PASSWORD_RESET_EMAIL_PURPOSE,
     });
     return { reset: true };
+  }
+
+  async issueLoginForUser(user: {
+    id: number;
+    email: string;
+    name: string;
+    role: 'user' | 'admin';
+    targetCertificationType?: string | null;
+    solvedWorkbookIds?: string[] | null;
+    password?: string | null;
+  }) {
+    return this.issueAuthTokens(await this.withAccountFlags(user));
+  }
+
+  private async withAccountFlags(user: {
+    id: number;
+    email: string;
+    name: string;
+    role: 'user' | 'admin';
+    targetCertificationType?: string | null;
+    solvedWorkbookIds?: string[] | null;
+    password?: string | null;
+  }): Promise<PublicUser> {
+    const password =
+      user.password !== undefined
+        ? user.password
+        : (await this.usersService.findByIdWithPassword(user.id))?.password;
+    const links = await this.oauthAccounts.find({
+      where: { userId: user.id },
+      order: { provider: 'ASC' },
+    });
+    return {
+      ...this.toPublicUser(user),
+      hasPassword: Boolean(password),
+      oauthProviders: links.map((link) => link.provider),
+    };
   }
 
   private async issueAuthTokens(user: PublicUser) {
@@ -532,7 +600,7 @@ export class AuthService {
       throw new UnauthorizedException('유효하지 않은 리프레시 토큰입니다.');
     }
 
-    return this.issueAuthTokens(this.toPublicUser(user));
+    return this.issueLoginForUser(user);
   }
 
   async logout(userId: number) {

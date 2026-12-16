@@ -11,6 +11,7 @@ import {
 } from '@nestjs/common';
 import type { Request } from 'express';
 import { AttemptsService } from '../analytics/attempts.service';
+import { parseStudyMonth } from '../analytics/study-calendar';
 import { RecommendationsService } from '../analytics/recommendations.service';
 import { ExamService } from '../exam/exam.service';
 import { StartExamDto } from '../exam/start-exam.dto';
@@ -96,6 +97,15 @@ export class AuthController {
   @Get('me')
   me(@Req() req: RequestWithUser) {
     return this.authService.getProfile(req.user.sub);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Get('me/study-calendar')
+  studyCalendar(@Req() req: RequestWithUser, @Query('month') month?: string) {
+    return this.attemptsService.getStudyCalendar(
+      req.user.sub,
+      parseStudyMonth(month),
+    );
   }
 
   @UseGuards(JwtAuthGuard)

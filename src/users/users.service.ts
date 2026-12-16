@@ -66,7 +66,7 @@ export class UsersService {
   async createUser(input: {
     email: string;
     name: string;
-    password: string;
+    password: string | null;
     targetCertificationType?: string | null;
   }): Promise<User> {
     // 1. 이메일과 이름을 정리한 뒤 일반 사용자 기본값으로 계정을 만든다.

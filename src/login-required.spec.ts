@@ -238,4 +238,15 @@ describe('문제 풀이 로그인', () => {
     expect(noticeBody[0]?.title).toBe('공지');
     expect(leakedKeys(noticeBody[0])).toEqual([]);
   });
+
+  it('학습 달력은 로그인 없이 401, 잘못된 달은 400이다', async () => {
+    const server = httpServer(app);
+    await request(server).get('/auth/me/study-calendar').expect(401);
+    const invalid = await request(server)
+      .get('/auth/me/study-calendar?month=2026-13')
+      .set('Authorization', `Bearer ${token}`)
+      .expect(400);
+    const body = invalid.body as { message?: string };
+    expect(body.message).toContain('YYYY-MM');
+  });
 });
