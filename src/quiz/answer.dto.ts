@@ -4,23 +4,22 @@ import {
   ArrayMinSize,
   IsArray,
   IsNotEmpty,
-  IsOptional,
   IsString,
   MaxLength,
+  Validate,
   ValidateNested,
 } from 'class-validator';
+import { SelectedValueConstraint } from './answer.validator';
 
-/** 채점·제출 공통. questionId는 문항 Mongo _id이고, selected는 정답 문자열과 같은 타입이다. */
+/** 채점·제출 공통. questionId는 문항 Mongo _id다. selected는 문자열 또는 문자열 배열이다. */
 export class QuizAnswerDto {
   @IsString()
   @IsNotEmpty()
   @MaxLength(64)
   questionId: string;
 
-  @IsOptional()
-  @IsString()
-  @MaxLength(2000)
-  selected?: string | null;
+  @Validate(SelectedValueConstraint)
+  selected?: string | string[] | null;
 }
 
 export class GradeQuizDto {

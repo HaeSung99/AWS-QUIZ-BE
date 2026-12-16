@@ -1,5 +1,5 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
-import { HydratedDocument, Types } from 'mongoose';
+import { HydratedDocument, Schema as MongooseSchema, Types } from 'mongoose';
 import { Question } from './question.schema';
 
 export type QuestionItemDocument = HydratedDocument<QuestionItem>;
@@ -23,8 +23,12 @@ export class QuestionItem {
   @Prop({ type: [String], required: true })
   choices: string[];
 
-  @Prop({ required: true, trim: true })
-  answer: string;
+  /**
+   * 기존 문항은 문자열, 복수 정답은 문자열 배열.
+   * 읽을 때는 항상 배열로 맞춘다.
+   */
+  @Prop({ type: MongooseSchema.Types.Mixed, required: true })
+  answer: string | string[];
 
   @Prop({ trim: true })
   hint?: string;

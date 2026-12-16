@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -6,9 +7,13 @@ import {
   Param,
   Patch,
   Post,
+  Query,
   UseGuards,
 } from '@nestjs/common';
+import { RecommendationsService } from '../analytics/recommendations.service';
 import { StatsService } from '../analytics/stats.service';
+import { QuestionReportService } from '../reports/question-report.service';
+import { UpdateQuestionReportDto } from '../reports/update-question-report.dto';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { Roles } from '../common/roles.decorator';
 import { RolesGuard } from '../common/roles.guard';
@@ -28,6 +33,8 @@ export class AdminController {
   constructor(
     private readonly adminService: AdminService,
     private readonly statsService: StatsService,
+    private readonly recommendationsService: RecommendationsService,
+    private readonly questionReportService: QuestionReportService,
   ) {}
 
   // 관리자 대시보드 통계: 가입자, 방문자, 문제집 정답률 통계를 반환한다.
@@ -113,8 +120,40 @@ export class AdminController {
 
   // 문항 목록 조회: 특정 문제집의 모든 문항을 번호순으로 가져온다.
   @Get('questions/:questionId/items')
-  getQuestionItems(@Param('questionId') questionId: string) {
-    return this.adminService.getQuestionItems(questionId);
+  getQuestionItems(
+    @Param('questionId') questionId: string,
+    @Query('accuracy') accuracy?: string,
+    @Query('minAttempts') minAttempts?: string,
+  ) {
+    const parsedMin = Number(minAttempts);
+    return this.adminService.getQuestionItems(questionId, {
+      accuracy:
+        accuracy === 'low' || accuracy === 'high' ? accuracy : undefined,
+      minAttempts:
+        Number.isInteger(parsedMin) && parsedMin > 0 ? parsedMin : undefined,
+    });
+  }
+
+  @Post('embeddings/reindex')
+  reindexEmbeddings() {
+    return this.recommendationsService.reindexPublishedEmbeddings();
+  }
+
+  @Get('question-reports')
+  listQuestionReports(@Query('status') status?: string) {
+    return this.questionReportService.list(status);
+  }
+
+  @Patch('question-reports/:reportId')
+  updateQuestionReport(
+    @Param('reportId') reportId: string,
+    @Body() dto: UpdateQuestionReportDto,
+  ) {
+    const id = Number(reportId);
+    if (!Number.isInteger(id) || id <= 0) {
+      throw new BadRequestException('신고 id가 올바르지 않습니다.');
+    }
+    return this.questionReportService.update(id, dto);
   }
 
   // 문항 수정: 문제 설명, 선택지, 정답, 힌트, 난이도, 유형을 수정한다.

@@ -15,7 +15,10 @@ import { Question, QuestionDocument } from '../admin/schemas/question.schema';
 import { loadCompletePublishedItems } from '../content/published-workbooks';
 import { commentModel, createEmbedding, getOpenAIClient } from '../embedding';
 import { kstDateString } from '../kst';
+import { answerCount } from '../quiz/answers';
+import { embeddingPending } from '../quiz/embedding-pending';
 import { contentHash, cosineSimilarity } from '../vector';
+import { weaknessCacheDecision } from './weakness-cache';
 import { User } from '../users/user.entity';
 import { QuestionAttempt } from './entities/question-attempt.entity';
 import { QuestionEmbedding } from './entities/question-embedding.entity';
@@ -33,6 +36,7 @@ type RecommendedQuestion = {
   hint: string;
   difficulty: string;
   questionCategory: string;
+  answerCount: number;
   similarity: number;
   recommendReason: string;
 };
@@ -82,6 +86,7 @@ export class RecommendationsService {
       hint: item.hint ?? '',
       difficulty: item.difficulty,
       questionCategory: item.questionCategory,
+      answerCount: answerCount(item.answer),
       similarity: Number(similarity.toFixed(4)),
       recommendReason,
     };
@@ -138,16 +143,42 @@ export class RecommendationsService {
     return savedRows;
   }
 
+  /** 저장·게시는 이미 끝난 뒤 호출한다. 실패하면 true. */
   async syncQuestionEmbeddingsForWorkbook(workbookMongoId: string) {
     const items = await this.questionItemModel
       .find({ questionId: new Types.ObjectId(workbookMongoId) })
       .sort({ questionNumber: 1 })
       .exec();
-    await this.ensureQuestionEmbeddings(items);
+    return embeddingPending(() => this.ensureQuestionEmbeddings(items));
   }
 
   async syncQuestionEmbeddingForItem(item: QuestionItemDocument) {
-    await this.ensureQuestionEmbeddings([item]);
+    return embeddingPending(() => this.ensureQuestionEmbeddings([item]));
+  }
+
+  /** 공개 문항 중 임베딩이 없거나 본문이 바뀐 문항을 다시 색인한다. */
+  async reindexPublishedEmbeddings() {
+    const workbooks = await this.questionModel
+      .find({ status: { $ne: 'draft' } })
+      .select({ _id: 1 })
+      .exec();
+    let attempted = 0;
+    let failed = 0;
+    for (const workbook of workbooks) {
+      const items = await this.questionItemModel
+        .find({ questionId: workbook._id })
+        .exec();
+      for (const item of items) {
+        attempted += 1;
+        const pending = await this.syncQuestionEmbeddingForItem(item);
+        if (pending) failed += 1;
+      }
+    }
+    return {
+      attempted,
+      indexed: attempted - failed,
+      embeddingPending: failed > 0,
+    };
   }
 
   private async recentAttempts(userId: number) {
@@ -279,7 +310,19 @@ export class RecommendationsService {
       });
     }
 
+    const recentWrongRows = await this.questionAttemptRepository
+      .createQueryBuilder('qa')
+      .select('qa.questionId', 'questionId')
+      .where('qa.userId = :userId', { userId })
+      .andWhere('qa.isCorrect = false')
+      .andWhere('qa.createdAt > NOW(6) - INTERVAL 24 HOUR')
+      .getRawMany<{ questionId: string }>();
+    const recentWrongIds = new Set(
+      recentWrongRows.map((row) => row.questionId),
+    );
+
     return scored
+      .filter((row) => !recentWrongIds.has(row.item._id.toString()))
       .sort((a, b) => b.score - a.score)
       .slice(0, safeLimit)
       .map((row, index) => {
@@ -373,16 +416,14 @@ export class RecommendationsService {
     const cached = await this.userWeaknessCommentRepository.findOne({
       where: { userId, commentDate },
     });
-    if (cached) {
-      return {
-        comment: cached.comment,
-        attemptCount,
-        requiredAttemptCount: WEAKNESS_ANALYSIS_REQUIRED_ATTEMPTS,
-        remainingAttemptCount,
-        ready: true,
-        cached: true,
-      };
-    }
+    const weaknessBody = (comment: string, extra: Record<string, unknown>) => ({
+      comment,
+      attemptCount,
+      requiredAttemptCount: WEAKNESS_ANALYSIS_REQUIRED_ATTEMPTS,
+      remainingAttemptCount,
+      ready: true,
+      ...extra,
+    });
 
     const summaryMap = new Map<
       string,
@@ -420,6 +461,17 @@ export class RecommendationsService {
       recommendations: recommendationSummary,
     });
     const inputHash = contentHash(commentInput);
+    const decision = weaknessCacheDecision({
+      cachedHash: cached?.inputHash ?? null,
+      nextHash: inputHash,
+      regenerationCount: cached?.regenerationCount ?? 0,
+    });
+    if (decision === 'use' || decision === 'limit') {
+      return weaknessBody(cached!.comment, {
+        cached: true,
+        regenerationLimited: decision === 'limit',
+      });
+    }
 
     const prompt = [
       'AWS 자격증 퀴즈 학습자의 최근 풀이 기록을 보고 2문장 이내 한국어 코멘트를 작성하세요.',
@@ -446,12 +498,16 @@ export class RecommendationsService {
       response.choices[0]?.message?.content?.trim() ??
       '최근 풀이 기록을 기준으로 약점 분석을 생성하지 못했습니다.';
 
-    const cacheRow = this.userWeaknessCommentRepository.create({
-      userId,
-      commentDate,
-      inputHash,
-      comment,
-    });
+    const cacheRow =
+      cached ??
+      this.userWeaknessCommentRepository.create({
+        userId,
+        commentDate,
+      });
+    cacheRow.inputHash = inputHash;
+    cacheRow.comment = comment;
+    cacheRow.regenerationCount =
+      decision === 'regenerate' ? (cached?.regenerationCount ?? 0) + 1 : 0;
     try {
       await this.userWeaknessCommentRepository.save(cacheRow);
     } catch (error) {
@@ -459,23 +515,15 @@ export class RecommendationsService {
         where: { userId, commentDate },
       });
       if (!raced) throw error;
-      return {
-        comment: raced.comment,
-        attemptCount,
-        requiredAttemptCount: WEAKNESS_ANALYSIS_REQUIRED_ATTEMPTS,
-        remainingAttemptCount,
-        ready: true,
+      return weaknessBody(raced.comment, {
         cached: true,
-      };
+        regenerationLimited: false,
+      });
     }
 
-    return {
-      comment,
-      attemptCount,
-      requiredAttemptCount: WEAKNESS_ANALYSIS_REQUIRED_ATTEMPTS,
-      remainingAttemptCount,
-      ready: true,
+    return weaknessBody(comment, {
       cached: false,
-    };
+      regenerationLimited: false,
+    });
   }
 }

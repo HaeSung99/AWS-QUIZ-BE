@@ -11,6 +11,8 @@ import {
 import { Question, QuestionDocument } from '../admin/schemas/question.schema';
 import { RecordWorkbookAttemptDto } from '../auth/dto/record-workbook-attempt.dto';
 import { gradePublishedAnswers } from '../quiz/grade-questions';
+import { parseStoredAnswer, serializeStoredAnswer } from '../quiz/answers';
+import { ReviewService } from '../review/review.service';
 import { bucketQuestionAttemptsBySubmission } from './bucket-attempts';
 import { QuestionAttempt } from './entities/question-attempt.entity';
 import { WorkbookAttempt } from './entities/workbook-attempt.entity';
@@ -26,6 +28,7 @@ export class AttemptsService {
     private readonly questionModel: Model<QuestionDocument>,
     @InjectModel(QuestionItem.name)
     private readonly questionItemModel: Model<QuestionItemDocument>,
+    private readonly reviews: ReviewService,
   ) {}
 
   /**
@@ -55,6 +58,7 @@ export class AttemptsService {
 
     const submissionId = randomUUID();
     const workbookId = dto.workbookId?.trim() || null;
+    const mode = dto.mode?.trim().slice(0, 20) || null;
     const questionAttempts = outcome.graded.map((item) =>
       this.questionAttemptRepository.create({
         userId,
@@ -63,17 +67,25 @@ export class AttemptsService {
         questionId: item.questionId,
         questionCategory: item.questionCategory,
         difficulty: item.difficulty,
-        selectedAnswer: item.selected,
-        correctAnswer: item.correctAnswer,
+        selectedAnswer: serializeStoredAnswer(item.selected),
+        correctAnswer: serializeStoredAnswer(item.correctAnswer) ?? '',
         isCorrect: item.isCorrect,
         submissionId,
+        mode,
       }),
     );
     if (questionAttempts.length > 0) {
       await this.questionAttemptRepository.save(questionAttempts);
     }
+    await this.reviews.applyResults(
+      userId,
+      outcome.graded.map((item) => ({
+        questionId: item.questionId,
+        isCorrect: item.isCorrect,
+      })),
+    );
 
-    if (workbookId) {
+    if (workbookId && mode !== 'exam') {
       const existing = await this.workbookAttemptRepository.findOne({
         where: { userId, workbookId },
       });
@@ -135,7 +147,10 @@ export class AttemptsService {
     );
 
     const sessionShells = await this.questionAttemptRepository.find({
-      where: { userId, workbookId: Not(IsNull()) },
+      where: [
+        { userId, workbookId: Not(IsNull()), mode: IsNull() },
+        { userId, workbookId: Not(IsNull()), mode: Not('exam') },
+      ],
       select: {
         id: true,
         workbookId: true,
@@ -186,7 +201,10 @@ export class AttemptsService {
     if (!trimmed) return { workbookId: '', title: '', sessions: [] };
 
     const attempts = await this.questionAttemptRepository.find({
-      where: { userId, workbookId: trimmed },
+      where: [
+        { userId, workbookId: trimmed, mode: IsNull() },
+        { userId, workbookId: trimmed, mode: Not('exam') },
+      ],
       order: { id: 'ASC' },
     });
     if (attempts.length === 0) {
@@ -271,8 +289,8 @@ export class AttemptsService {
           choices: meta?.choices ?? [],
           difficulty: meta?.difficulty ?? attempt.difficulty,
           questionCategory: meta?.questionCategory ?? attempt.questionCategory,
-          selectedAnswer: attempt.selectedAnswer,
-          correctAnswer: attempt.correctAnswer,
+          selectedAnswer: parseStoredAnswer(attempt.selectedAnswer),
+          correctAnswer: parseStoredAnswer(attempt.correctAnswer),
           isCorrect: attempt.isCorrect,
           explanation: meta?.explanation ?? '',
         };

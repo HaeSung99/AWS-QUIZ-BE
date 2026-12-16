@@ -15,6 +15,11 @@ import { createEmbedding } from '../embedding';
 import { parseObjectId } from '../object-id';
 import { parseLimit } from '../parse-limit';
 import { QuizAnswerDto } from '../quiz/answer.dto';
+import {
+  ItemStatsService,
+  filterItemStats,
+} from '../analytics/item-stats.service';
+import { answerCount, answerList, storedAnswerValue } from '../quiz/answers';
 import { gradePublishedAnswers } from '../quiz/grade-questions';
 import { cosineSimilarity } from '../vector';
 import { CreateNoticeDto } from './dto/create-notice.dto';
@@ -47,6 +52,7 @@ export class AdminService {
     private readonly questionModel: Model<QuestionDocument>,
     @InjectModel(QuestionItem.name)
     private readonly questionItemModel: Model<QuestionItemDocument>,
+    private readonly itemStats: ItemStatsService,
   ) {}
 
   private toIsoDate(value: unknown) {
@@ -100,7 +106,7 @@ export class AdminService {
       questionNumber: item.questionNumber,
       questionDescription: item.questionDescription,
       choices: item.choices,
-      answer: item.answer,
+      answer: answerList(item.answer),
       hint: item.hint ?? '',
       explanation: item.explanation ?? '',
       difficulty: item.difficulty,
@@ -119,6 +125,7 @@ export class AdminService {
       hint: item.hint ?? '',
       difficulty: item.difficulty,
       questionCategory: item.questionCategory,
+      answerCount: answerCount(item.answer),
     };
   }
 
@@ -311,12 +318,13 @@ export class AdminService {
     if (dto.status !== undefined) question.status = dto.status;
 
     const saved = await question.save();
-    if (saved.status !== 'draft') {
-      await this.recommendationsService.syncQuestionEmbeddingsForWorkbook(
-        saved._id.toString(),
-      );
-    }
-    return this.toQuestionResponse(saved);
+    const embeddingPending =
+      saved.status !== 'draft'
+        ? await this.recommendationsService.syncQuestionEmbeddingsForWorkbook(
+            saved._id.toString(),
+          )
+        : false;
+    return { ...this.toQuestionResponse(saved), embeddingPending };
   }
 
   async deleteQuestion(questionId: string) {
@@ -353,20 +361,26 @@ export class AdminService {
       questionNumber: nextQuestionNumber,
       questionDescription: dto.questionDescription,
       choices: dto.choices,
-      answer: dto.answer,
+      answer: storedAnswerValue(dto.answer),
       hint: dto.hint,
       explanation: dto.explanation,
       difficulty: dto.difficulty,
       questionCategory: dto.questionCategory,
     });
 
-    if (question.status !== 'draft') {
-      await this.recommendationsService.syncQuestionEmbeddingForItem(created);
-    }
-    return this.toQuestionItemResponse(created);
+    const embeddingPending =
+      question.status !== 'draft'
+        ? await this.recommendationsService.syncQuestionEmbeddingForItem(
+            created,
+          )
+        : false;
+    return { ...this.toQuestionItemResponse(created), embeddingPending };
   }
 
-  async getQuestionItems(questionId: string) {
+  async getQuestionItems(
+    questionId: string,
+    filter?: { accuracy?: 'low' | 'high'; minAttempts?: number },
+  ) {
     const workbookId = parseObjectId(questionId, WORKBOOK_NOT_FOUND);
     const question = await this.questionModel.findById(workbookId).exec();
     if (!question) throw new NotFoundException(WORKBOOK_NOT_FOUND);
@@ -375,9 +389,21 @@ export class AdminService {
       .find({ questionId: workbookId })
       .sort({ questionNumber: 1 })
       .exec();
-    return items.map((item) => ({
-      ...this.toQuestionItemResponse(item),
+    const mapped = items.map((item) => this.toQuestionItemResponse(item));
+    const stats = await this.itemStats.forQuestions(
+      mapped.map((item) => item.id),
+    );
+    const visible = filterItemStats(mapped, stats, filter);
+    return visible.map((item) => ({
+      ...item,
       certificationType: question.certificationType,
+      stats: stats.get(item.id) ?? {
+        attemptCount: 0,
+        correctCount: 0,
+        accuracy: null,
+        topWrongChoice: null,
+        openReportCount: 0,
+      },
     }));
   }
 
@@ -448,7 +474,7 @@ export class AdminService {
       item.questionDescription = dto.questionDescription;
     }
     if (dto.choices !== undefined) item.choices = dto.choices;
-    if (dto.answer !== undefined) item.answer = dto.answer;
+    if (dto.answer !== undefined) item.answer = storedAnswerValue(dto.answer);
     if (dto.hint !== undefined) item.hint = dto.hint;
     if (dto.explanation !== undefined) item.explanation = dto.explanation;
     if (dto.difficulty !== undefined) item.difficulty = dto.difficulty;
@@ -457,10 +483,11 @@ export class AdminService {
     }
 
     const saved = await item.save();
-    if (question.status !== 'draft') {
-      await this.recommendationsService.syncQuestionEmbeddingForItem(saved);
-    }
-    return this.toQuestionItemResponse(saved);
+    const embeddingPending =
+      question.status !== 'draft'
+        ? await this.recommendationsService.syncQuestionEmbeddingForItem(saved)
+        : false;
+    return { ...this.toQuestionItemResponse(saved), embeddingPending };
   }
 
   async deleteQuestionItem(questionId: string, itemId: string) {

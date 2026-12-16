@@ -5,7 +5,7 @@ import { exposeDevCode } from './auth/dev-code';
 import { kstDateString } from './kst';
 import { parseObjectId } from './object-id';
 import { parseLimit } from './parse-limit';
-import { answersMatch } from './quiz/grade-questions';
+import { answersMatch } from './quiz/answers';
 import { cosineSimilarity } from './vector';
 import { NotFoundException, BadRequestException } from '@nestjs/common';
 
@@ -23,6 +23,7 @@ function attempt(
     correctAnswer: 'B',
     isCorrect: false,
     submissionId: null,
+    mode: null,
     createdAt: new Date('2026-01-01T00:00:00.000Z'),
     ...partial,
   };
