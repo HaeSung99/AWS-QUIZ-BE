@@ -14,13 +14,12 @@ import { findCompletePublishedWorkbooks } from '../content/published-workbooks';
 import { createEmbedding } from '../embedding';
 import { parseObjectId } from '../object-id';
 import { parseLimit } from '../parse-limit';
-import { QuizAnswerDto } from '../quiz/answer.dto';
 import {
   ItemStatsService,
   filterItemStats,
 } from '../analytics/item-stats.service';
 import { answerCount, answerList, storedAnswerValue } from '../quiz/answers';
-import { gradePublishedAnswers } from '../quiz/grade-questions';
+import { toPublicCategoryNames } from './public-catalog';
 import { cosineSimilarity } from '../vector';
 import { CreateNoticeDto } from './dto/create-notice.dto';
 import { CreateQuestionItemDto } from './dto/create-question-item.dto';
@@ -423,6 +422,25 @@ export class AdminService {
     return items.map((item) => this.toPublicQuestionItemResponse(item));
   }
 
+  async getPublicQuestionCategories() {
+    const published = await findCompletePublishedWorkbooks(
+      this.questionModel,
+      this.questionItemModel,
+    );
+    if (published.length === 0) return [];
+    const categories = await this.questionItemModel
+      .distinct<string>('questionCategory', {
+        questionId: { $in: published.map((workbook) => workbook._id) },
+        questionCategory: { $exists: true, $ne: '' },
+      })
+      .exec();
+    return toPublicCategoryNames(
+      categories.filter(
+        (category): category is string => typeof category === 'string',
+      ),
+    );
+  }
+
   async getPublicQuestionItemsByCategory(category: string, limitRaw?: string) {
     const trimmedCategory = category.trim();
     if (!trimmedCategory) {
@@ -516,19 +534,5 @@ export class AdminService {
       questionId: item._id.toString(),
     });
     return { success: true };
-  }
-
-  /** 로그인 없이 채점만 한다. 풀이 기록은 저장하지 않는다. */
-  async gradeQuiz(answers: QuizAnswerDto[]) {
-    const outcome = await gradePublishedAnswers(
-      this.questionItemModel,
-      this.questionModel,
-      answers,
-    );
-    return {
-      total: outcome.total,
-      correctCount: outcome.correctCount,
-      results: outcome.results,
-    };
   }
 }
