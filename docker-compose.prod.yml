@@ -1,4 +1,37 @@
+# 프로덕션 (EC2).
+# GitHub Actions 가 이 파일을 서버의 /home/ec2-user/aws-quiz-be 로 복사한 뒤
+# docker-compose.yml 로 두고 `docker compose up -d --force-recreate` 를 실행한다.
+#
+# 기동 순서:
+# 1. mysql, mongodb
+# 2. app  (이미지 ${DOCKER_USERNAME}/aws-quiz-be:main, 포트 3001 은 compose 네트워크 안에서만)
+# 3. nginx (NGINX_CONF_FILE, 기본값 nginx.conf.init)
+# 4. certbot 은 상주하지 않는다. 워크플로가 `docker compose run --rm certbot ...` 로 발급/갱신한다.
+
 services:
+  # 1. MySQL. 호스트에는 127.0.0.1 로만 연다.
+  mysql:
+    image: mysql:8.0
+    restart: always
+    environment:
+      MYSQL_DATABASE: ${DB_DATABASE}
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD}
+    ports:
+      - "127.0.0.1:3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+
+  # 2. MongoDB. 호스트에는 127.0.0.1 로만 연다.
+  mongodb:
+    image: mongo:latest
+    restart: always
+    ports:
+      - "127.0.0.1:27017:27017"
+    volumes:
+      - mongo_data:/data/db
+
+  # 3. API. 태그와 서비스 이름(app)은 배포 워크플로, nginx upstream 과 같다.
+  #    프로세스는 Dockerfile 의 node 사용자로 실행된다.
   app:
     image: ${DOCKER_USERNAME}/aws-quiz-be:main
     restart: always
@@ -12,6 +45,7 @@ services:
       - mysql
       - mongodb
 
+  # 4. Nginx. 80/443 을 열고 app:3001 로 프록시한다.
   nginx:
     image: nginx:1.27-alpine
     restart: always
@@ -25,25 +59,7 @@ services:
     depends_on:
       - app
 
-  mysql:
-    image: mysql:8.0
-    restart: always
-    environment:
-      MYSQL_DATABASE: ${DB_DATABASE}
-      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD}
-    ports:
-      - "127.0.0.1:3306:3306"
-    volumes:
-      - mysql_data:/var/lib/mysql
-
-  mongodb:
-    image: mongo:latest
-    restart: always
-    ports:
-      - "127.0.0.1:27017:27017"
-    volumes:
-      - mongo_data:/data/db
-
+  # 5. Certbot. up 으로 상주시키는 서비스가 아니라 `docker compose run` 대상이다.
   certbot:
     image: certbot/certbot:latest
     volumes:
