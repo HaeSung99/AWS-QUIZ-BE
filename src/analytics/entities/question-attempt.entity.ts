@@ -31,11 +31,17 @@ export class QuestionAttempt {
   @Column({ type: 'varchar', length: 50 })
   difficulty: string;
 
+  /** 단일 선택은 평문, 복수 선택은 JSON 배열 문자열. 기존 행은 평문이다. */
   @Column({ type: 'text', nullable: true })
   selectedAnswer: string | null;
 
+  /** 단일 정답은 평문, 복수 정답은 JSON 배열 문자열. 기존 행은 평문이다. */
   @Column({ type: 'text' })
   correctAnswer: string;
+
+  /** workbook, category, recommended, daily, exam, review. 기존 행은 null. */
+  @Column({ type: 'varchar', length: 20, nullable: true })
+  mode: string | null;
 
   @Column()
   isCorrect: boolean;

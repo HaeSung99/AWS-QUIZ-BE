@@ -2,12 +2,13 @@ import { BadRequestException } from '@nestjs/common';
 import { Model, Types } from 'mongoose';
 import { QuestionItemDocument } from '../admin/schemas/question-item.schema';
 import { QuestionDocument } from '../admin/schemas/question.schema';
+import { answerList, answersMatch } from './answers';
 import { QuizAnswerDto } from './answer.dto';
 
 export type GradeResultItem = {
   questionId: string;
-  selected: string | null;
-  correctAnswer: string;
+  selected: string | string[] | null;
+  correctAnswer: string[];
   isCorrect: boolean;
   explanation: string;
 };
@@ -26,12 +27,7 @@ export type GradeOutcome = {
   graded: GradedQuestion[];
 };
 
-export function answersMatch(
-  selected: string | null | undefined,
-  correctAnswer: string,
-): boolean {
-  return (selected ?? '').trim() === correctAnswer.trim();
-}
+export { answersMatch } from './answers';
 
 export function explanationText(item: {
   explanation?: string | null;
@@ -93,7 +89,7 @@ export async function gradePublishedAnswers(
       throw new BadRequestException('채점할 수 없는 문항입니다.');
     }
     const selected = answer.selected ?? null;
-    const correctAnswer = item.answer;
+    const correctAnswer = answerList(item.answer);
     return {
       questionId,
       workbookId: item.questionId.toString(),

@@ -12,7 +12,13 @@ import {
 import type { Request } from 'express';
 import { AttemptsService } from '../analytics/attempts.service';
 import { RecommendationsService } from '../analytics/recommendations.service';
+import { ExamService } from '../exam/exam.service';
+import { StartExamDto } from '../exam/start-exam.dto';
 import { parseLimit } from '../parse-limit';
+import { GradeQuizDto } from '../quiz/answer.dto';
+import { CreateQuestionReportDto } from '../reports/create-question-report.dto';
+import { QuestionReportService } from '../reports/question-report.service';
+import { ReviewService } from '../review/review.service';
 import { extractClientIp } from './client-ip.util';
 import { AuthService } from './auth.service';
 import { ChangePasswordDto } from './dto/change-password.dto';
@@ -35,6 +41,9 @@ export class AuthController {
     private readonly authService: AuthService,
     private readonly attemptsService: AttemptsService,
     private readonly recommendationsService: RecommendationsService,
+    private readonly examService: ExamService,
+    private readonly reviewService: ReviewService,
+    private readonly questionReportService: QuestionReportService,
   ) {}
 
   @Post('email/send-code')
@@ -184,5 +193,62 @@ export class AuthController {
       req.user.role,
       dto,
     );
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('me/exams')
+  startExam(@Req() req: RequestWithUser, @Body() dto: StartExamDto) {
+    return this.examService.start(req.user.sub, dto.certificationType);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Get('me/exams')
+  listExams(@Req() req: RequestWithUser) {
+    return this.examService.list(req.user.sub);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Get('me/exams/:examId')
+  examDetail(@Req() req: RequestWithUser, @Param('examId') examId: string) {
+    return this.examService.detail(req.user.sub, examId);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('me/exams/:examId/submit')
+  submitExam(
+    @Req() req: RequestWithUser,
+    @Param('examId') examId: string,
+    @Body() dto: GradeQuizDto,
+  ) {
+    return this.examService.submit(
+      req.user.sub,
+      req.user.role,
+      examId,
+      dto.answers,
+    );
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Get('me/reviews/summary')
+  reviewSummary(@Req() req: RequestWithUser) {
+    return this.reviewService.summary(req.user.sub);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Get('me/reviews/due')
+  dueReviews(@Req() req: RequestWithUser, @Query('limit') limit?: string) {
+    return this.reviewService.dueQuestions(
+      req.user.sub,
+      parseLimit(limit, 20, 50),
+    );
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('me/question-reports')
+  createQuestionReport(
+    @Req() req: RequestWithUser,
+    @Body() dto: CreateQuestionReportDto,
+  ) {
+    return this.questionReportService.create(req.user.sub, dto);
   }
 }

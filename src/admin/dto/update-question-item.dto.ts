@@ -5,7 +5,10 @@ import {
   IsString,
   Min,
   ArrayMinSize,
+  MaxLength,
+  Validate,
 } from 'class-validator';
+import { AnswerValueConstraint } from '../../quiz/answer.validator';
 
 // 관리자가 기존 문항의 일부 필드만 수정할 때 입력값을 검증하는 DTO입니다.
 export class UpdateQuestionItemDto {
@@ -25,9 +28,10 @@ export class UpdateQuestionItemDto {
   @IsString({ each: true })
   choices?: string[];
 
+  /** 문자열 하나(기존) 또는 정답 문자열 배열. */
   @IsOptional()
-  @IsString()
-  answer?: string;
+  @Validate(AnswerValueConstraint)
+  answer?: string | string[];
 
   @IsOptional()
   @IsString()
@@ -35,6 +39,7 @@ export class UpdateQuestionItemDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(4000)
   explanation?: string;
 
   @IsOptional()

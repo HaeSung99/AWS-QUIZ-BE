@@ -10,6 +10,11 @@ export function kstStartOfDay(now = new Date()): Date {
   return new Date(`${kstDateString(now)}T00:00:00.000+09:00`);
 }
 
+/** KST 하루의 끝. 오늘 복습 대상은 이 시각까지 포함한다. */
+export function kstEndOfDay(now = new Date()): Date {
+  return new Date(kstStartOfDay(now).getTime() + 24 * 60 * 60 * 1000 - 1);
+}
+
 /** YYYY-MM-DD 문자열에서 그레고리력으로 일수만큼 이전 날짜 */
 export function subtractCalendarDaysFromYmd(
   ymd: string,

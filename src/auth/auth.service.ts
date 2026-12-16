@@ -9,9 +9,9 @@ import { JwtService } from '@nestjs/jwt';
 import { compare, hash } from 'bcryptjs';
 import { randomInt, randomUUID } from 'crypto';
 import * as nodemailer from 'nodemailer';
-import { MoreThan, MoreThanOrEqual, Repository } from 'typeorm';
+import { Repository } from 'typeorm';
+import { EMAIL_SEND_LIMIT_SQL } from './email-limit';
 import { env } from '../env';
-import { kstStartOfDay } from '../kst';
 import { UsersService } from '../users/users.service';
 import { exposeDevCode } from './dev-code';
 import { EmailCodeSendLog } from './email-code-send-log.entity';
@@ -32,6 +32,12 @@ const SIGNUP_EMAIL_PURPOSE = 'signup' as const;
 const PASSWORD_RESET_EMAIL_PURPOSE = 'password_reset' as const;
 const REFRESH_TOKEN_TTL_DAYS = 7;
 const LOGIN_FAILURE_MESSAGE = '이메일 또는 비밀번호가 올바르지 않습니다.';
+const EMAIL_CODE_ACCEPTED_MESSAGE =
+  '입력한 이메일로 인증코드를 보냈습니다. 메일이 오지 않으면 이메일을 확인해 주세요.';
+const EMAIL_CODE_REJECTED_MESSAGE =
+  '인증코드가 올바르지 않거나 만료되었습니다.';
+const ACCOUNT_FLOW_REJECTED_MESSAGE =
+  '요청을 진행할 수 없습니다. 이메일 인증을 확인해 주세요.';
 const LOGIN_FAIL_LIMIT = 10;
 /** 없는 계정도 bcrypt 비교를 한 번 해서 응답 시간으로 가입 여부가 드러나지 않게 한다. */
 const DUMMY_PASSWORD_HASH =
@@ -176,10 +182,11 @@ export class AuthService {
   }
 
   private async enforceEmailSendLimits(ip: string) {
-    const hourAgo = new Date(Date.now() - 60 * 60 * 1000);
-    const sendsLastHour = await this.emailCodeSendLogRepository.count({
-      where: { ip, createdAt: MoreThan(hourAgo) },
-    });
+    const sendsLastHour = await this.emailCodeSendLogRepository
+      .createQueryBuilder('log')
+      .where('log.ip = :ip', { ip })
+      .andWhere(EMAIL_SEND_LIMIT_SQL.hourly)
+      .getCount();
     if (sendsLastHour >= IP_SEND_MAX_PER_HOUR) {
       throw new HttpException(
         '같은 네트워크에서 인증메일 요청이 너무 많습니다. 1시간 후 다시 시도해 주세요.',
@@ -187,9 +194,11 @@ export class AuthService {
       );
     }
 
-    const sendsTodayKst = await this.emailCodeSendLogRepository.count({
-      where: { ip, createdAt: MoreThanOrEqual(kstStartOfDay()) },
-    });
+    const sendsTodayKst = await this.emailCodeSendLogRepository
+      .createQueryBuilder('log')
+      .where('log.ip = :ip', { ip })
+      .andWhere(EMAIL_SEND_LIMIT_SQL.daily)
+      .getCount();
     if (sendsTodayKst >= IP_SEND_MAX_PER_KST_DAY) {
       throw new HttpException(
         '오늘 이 네트워크에서 보낼 수 있는 인증메일 횟수를 초과했습니다. 내일 다시 시도해 주세요.',
@@ -202,25 +211,22 @@ export class AuthService {
     emailRaw: string;
     purpose: EmailPurpose;
     clientIp: string;
-    userMustExist: boolean;
-    sentMessage: string;
+    /** 가입은 없는 계정, 재설정은 있는 계정에만 실제로 보낸다. */
+    sendWhenUserExists: boolean;
   }) {
     const ip = (input.clientIp || '0.0.0.0').slice(0, 128);
     await this.enforceEmailSendLimits(ip);
 
     const email = this.normalizeEmail(input.emailRaw);
     const existingUser = await this.usersService.findByEmail(email);
-    if (input.userMustExist && !existingUser) {
-      throw new UnauthorizedException('가입된 이메일을 찾을 수 없습니다.');
-    }
-    if (!input.userMustExist && existingUser) {
-      throw new UnauthorizedException('이미 가입된 이메일입니다.');
-    }
+    const shouldSend = input.sendWhenUserExists
+      ? Boolean(existingUser)
+      : !existingUser;
 
     const existingVerification = await this.emailVerificationRepository.findOne(
       { where: { email, purpose: input.purpose } },
     );
-    if (existingVerification?.lastSentAt) {
+    if (shouldSend && existingVerification?.lastSentAt) {
       const elapsed = Date.now() - existingVerification.lastSentAt.getTime();
       if (elapsed < EMAIL_RESEND_COOLDOWN_MS) {
         const waitSec = Math.ceil((EMAIL_RESEND_COOLDOWN_MS - elapsed) / 1000);
@@ -232,7 +238,19 @@ export class AuthService {
     }
 
     const code = this.createCode();
+    // 보내지 않는 경우에도 해시 시간을 맞춰 응답 속도로 존재 여부를 드러내지 않는다.
     const codeHash = await hash(code, 10);
+    await this.emailCodeSendLogRepository.save(
+      this.emailCodeSendLogRepository.create({ ip }),
+    );
+
+    if (!shouldSend) {
+      return {
+        message: EMAIL_CODE_ACCEPTED_MESSAGE,
+        expiresInSeconds: 600,
+      };
+    }
+
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
     const sent = await this.sendVerificationEmail(email, code, input.purpose);
     const sentAt = new Date();
@@ -256,14 +274,8 @@ export class AuthService {
       );
     }
 
-    await this.emailCodeSendLogRepository.save(
-      this.emailCodeSendLogRepository.create({ ip }),
-    );
-
     return {
-      message: sent
-        ? input.sentMessage
-        : 'SMTP 설정이 없어 개발용 인증코드를 발급했습니다.',
+      message: EMAIL_CODE_ACCEPTED_MESSAGE,
       expiresInSeconds: 600,
       devCode: exposeDevCode(env.nodeEnv, sent) ? code : undefined,
     };
@@ -275,26 +287,18 @@ export class AuthService {
     userMustExist: boolean,
   ) {
     const email = this.normalizeEmail(dto.email);
-    if (userMustExist) {
-      const user = await this.usersService.findByEmail(email);
-      if (!user) {
-        throw new UnauthorizedException('가입된 이메일을 찾을 수 없습니다.');
-      }
-    }
-
+    const user = await this.usersService.findByEmail(email);
+    const existenceOk = userMustExist ? Boolean(user) : !user;
     const record = await this.emailVerificationRepository.findOne({
       where: { email, purpose },
     });
-    if (!record) {
-      throw new UnauthorizedException('인증요청 이력이 없습니다.');
-    }
-    if (record.expiresAt.getTime() < Date.now()) {
-      throw new UnauthorizedException('인증코드가 만료되었습니다.');
-    }
-
-    const matched = await compare(dto.code.trim(), record.codeHash);
-    if (!matched) {
-      throw new UnauthorizedException('인증코드가 올바르지 않습니다.');
+    const expired = !record || record.expiresAt.getTime() < Date.now();
+    const matched =
+      record && !expired
+        ? await compare(dto.code.trim(), record.codeHash)
+        : false;
+    if (!existenceOk || !record || expired || !matched) {
+      throw new UnauthorizedException(EMAIL_CODE_REJECTED_MESSAGE);
     }
 
     record.verifiedAt = new Date();
@@ -302,17 +306,14 @@ export class AuthService {
     return { verified: true };
   }
 
-  private async assertEmailVerified(email: string, purpose: EmailPurpose) {
+  private async isEmailVerified(email: string, purpose: EmailPurpose) {
     const verification = await this.emailVerificationRepository.findOne({
       where: { email, purpose },
     });
-    if (
-      !verification ||
-      !verification.verifiedAt ||
-      verification.expiresAt.getTime() < Date.now()
-    ) {
-      throw new UnauthorizedException('이메일 인증을 먼저 완료해주세요.');
-    }
+    return Boolean(
+      verification?.verifiedAt &&
+      verification.expiresAt.getTime() >= Date.now(),
+    );
   }
 
   async sendEmailCode(dto: SendEmailCodeDto, clientIp: string) {
@@ -320,8 +321,7 @@ export class AuthService {
       emailRaw: dto.email,
       purpose: SIGNUP_EMAIL_PURPOSE,
       clientIp,
-      userMustExist: false,
-      sentMessage: '인증코드를 이메일로 발송했습니다.',
+      sendWhenUserExists: false,
     });
   }
 
@@ -334,8 +334,7 @@ export class AuthService {
       emailRaw: dto.email,
       purpose: PASSWORD_RESET_EMAIL_PURPOSE,
       clientIp,
-      userMustExist: true,
-      sentMessage: '비밀번호 재설정 인증코드를 이메일로 발송했습니다.',
+      sendWhenUserExists: true,
     });
   }
 
@@ -346,10 +345,12 @@ export class AuthService {
   async signup(signupDto: SignupDto) {
     const email = this.normalizeEmail(signupDto.email);
     const existingUser = await this.usersService.findByEmail(email);
-    if (existingUser) {
-      throw new UnauthorizedException('이미 가입된 이메일입니다.');
+    if (
+      existingUser ||
+      !(await this.isEmailVerified(email, SIGNUP_EMAIL_PURPOSE))
+    ) {
+      throw new UnauthorizedException(ACCOUNT_FLOW_REJECTED_MESSAGE);
     }
-    await this.assertEmailVerified(email, SIGNUP_EMAIL_PURPOSE);
 
     const hashedPassword = await hash(signupDto.password, 10);
     const user = await this.usersService.createUser({
@@ -454,10 +455,12 @@ export class AuthService {
   async resetPassword(dto: ResetPasswordDto) {
     const email = this.normalizeEmail(dto.email);
     const user = await this.usersService.findByEmail(email);
-    if (!user) {
-      throw new UnauthorizedException('가입된 이메일을 찾을 수 없습니다.');
+    if (
+      !user ||
+      !(await this.isEmailVerified(email, PASSWORD_RESET_EMAIL_PURPOSE))
+    ) {
+      throw new UnauthorizedException(ACCOUNT_FLOW_REJECTED_MESSAGE);
     }
-    await this.assertEmailVerified(email, PASSWORD_RESET_EMAIL_PURPOSE);
 
     const hashedPassword = await hash(dto.newPassword, 10);
     await this.usersService.updatePassword(user.id, hashedPassword);
