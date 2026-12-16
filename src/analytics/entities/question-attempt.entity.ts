@@ -40,6 +40,11 @@ export class QuestionAttempt {
   @Column()
   isCorrect: boolean;
 
+  /** 한 번의 제출을 묶는 id. 기존 행은 null이고 scripts/backfill-submission-id.sql 로 채운다. */
+  @Index()
+  @Column({ type: 'varchar', length: 36, nullable: true })
+  submissionId: string | null;
+
   @CreateDateColumn()
   createdAt: Date;
 }

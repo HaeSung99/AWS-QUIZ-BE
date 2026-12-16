@@ -9,6 +9,7 @@ import {
 
 // 관리자가 기존 문항의 일부 필드만 수정할 때 입력값을 검증하는 DTO입니다.
 export class UpdateQuestionItemDto {
+  /** 보내도 저장하지 않는다. 번호는 삭제 시에만 서버가 당긴다. */
   @IsOptional()
   @IsInt()
   @Min(1)
@@ -31,6 +32,10 @@ export class UpdateQuestionItemDto {
   @IsOptional()
   @IsString()
   hint?: string;
+
+  @IsOptional()
+  @IsString()
+  explanation?: string;
 
   @IsOptional()
   @IsString()
