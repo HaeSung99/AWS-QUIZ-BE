@@ -41,6 +41,9 @@ lerna-debug.log*
 .env.test.local
 .env.production.local
 .env.local
+# 샘플은 커밋한다.
+!.env.example
+!.env.prod.sample
 
 # temp directory
 .temp
